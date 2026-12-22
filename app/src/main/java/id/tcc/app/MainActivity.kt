@@ -107,6 +107,11 @@ class MainActivity : ComponentActivity() {
                             TextButton({ clip.setText(AnnotatedString(Runner.output)) }) { Text("Salin") }
                             TextButton({ Runner.output = "" }) { Text("Bersihkan") }
                         }
+                        var line by remember { mutableStateOf("") }
+                        if (Runner.running) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(line, { line = it }, Modifier.weight(1f), label = { Text("Input untuk program") }, singleLine = true)
+                            Button({ Runner.sendInput(line); line = "" }) { Text("Kirim") }
+                        }
                         SelectionContainer {
                             Text(Runner.output, Modifier.fillMaxWidth().background(Color(0xFF050A1F)).padding(12.dp),
                                 color = Color(0xFF9FF5FF), fontFamily = FontFamily.Monospace)
