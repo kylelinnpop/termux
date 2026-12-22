@@ -145,6 +145,7 @@ class OverlayService : Service() {
     }
 
     private fun submit() {
+        if (Runner.running) { Runner.sendInput(input.text.toString()); input.setText(""); return }
         execute(input.text.toString().trim())
     }
 
