@@ -37,14 +37,15 @@ object Runner {
     var running by mutableStateOf(false)
     var last = ""
     private var pid: Int? = null
+    private var writer: java.io.OutputStream? = null
     private val main = Handler(Looper.getMainLooper())
     private const val BASH = "/data/data/com.termux/files/usr/bin/bash"
     private val wrapper = """
-        exec 3>/dev/tcp/127.0.0.1/$1 || exit 1
+        exec 3<>/dev/tcp/127.0.0.1/$1 || exit 1
         echo $2 >&3
         export PYTHONUNBUFFERED=1
         set -m
-        bash -c "$3" >&3 2>&1 </dev/null &
+        bash -c "$3" >&3 2>&1 <&3 &
         echo "$2 P $!" >&3
         wait $!
         echo "$2 E $?" >&3
@@ -77,30 +78,49 @@ object Runner {
                     server.soTimeout = 10000
                     send(c, wrapper, server.localPort.toString(), token, cmd)
                     server.accept().use { socket ->
-                        val reader = socket.getInputStream().bufferedReader()
-                        check(reader.readLine() == token) { "token tidak cocok" }
-                        reader.forEachLine { line ->
-                            val end = line.indexOf("$token E ")
-                            if (line.startsWith("$token P ")) {
-                                val id = line.substringAfterLast(' ').toIntOrNull()
-                                main.post { pid = id }
-                            } else if (end >= 0) {
-                                if (end > 0) append(line.substring(0, end))
-                                val code = line.substringAfterLast(' ')
-                                val sec = (System.currentTimeMillis() - start) / 1000.0
-                                result = (if (code == "0") "Completed" else "Failed") + " (exit $code, $sec dtk)"
-                            } else append(line)
+                        writer = socket.getOutputStream()
+                        val input = socket.getInputStream().bufferedReader()
+                        val marker = Regex("""${Regex.escape(token)}( ([PE]) (\d+))?\n""")
+                        val buf = CharArray(4096)
+                        var authed = false
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            val text = String(buf, 0, n)
+                            val sb = StringBuilder()
+                            var last = 0
+                            for (m in marker.findAll(text)) {
+                                sb.append(text, last, m.range.first); last = m.range.last + 1
+                                when (m.groupValues[2]) {
+                                    "" -> authed = true
+                                    "P" -> { val id = m.groupValues[3].toIntOrNull(); main.post { pid = id } }
+                                    "E" -> {
+                                        val code = m.groupValues[3]
+                                        val sec = (System.currentTimeMillis() - start) / 1000.0
+                                        result = (if (code == "0") "Completed" else "Failed") + " (exit $code, $sec dtk)"
+                                    }
+                                }
+                            }
+                            sb.append(text, last, text.length)
+                            check(authed) { "token tidak cocok" }
+                            if (sb.isNotEmpty()) append(sb.toString())
                         }
                     }
                 }
             } catch (e: Exception) {
                 result = "Failed: ${e.message}. Cek Termux terpasang dan allow-external-apps=true"
             }
-            main.post { status = result; running = false }
+            main.post { status = result; running = false; writer = null }
         }
     }
 
-    private fun append(line: String) = main.post { output = (output + line + "\n").takeLast(20000) }
+    private fun append(text: String) = main.post { output = (output + text).takeLast(20000) }
+
+    fun sendInput(text: String) {
+        val w = writer ?: return
+        append("> $text\n")
+        thread { try { w.write((text + "\n").toByteArray()); w.flush() } catch (e: Exception) { } }
+    }
 
     fun stop(c: Context) {
         val id = pid ?: return
